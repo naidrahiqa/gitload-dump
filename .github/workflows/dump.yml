@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ota_url:
-        description: "URL langsung ke file OTA (.zip berisi payload.bin)"
+        description: "URL langsung ke ROM (.zip/.tgz/.tar/.tar.md5) atau link share Gofile (gofile.io/d/...)"
         required: true
         type: string
       partitions:
@@ -21,7 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PDG_VERSION: "2.0.2"
+  PDG_VERSION: "2.1.0"
+  LPUNPACK_VERSION: "v1.0.7"
 
 jobs:
   dump:
@@ -37,23 +38,53 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - name: Install payload-dumper-go
+      - name: Install tools
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq xz-utils
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils brotli lz4 android-sdk-libsparse-utils
           curl -fsSL -o /tmp/pdg.tar.gz \
             "https://github.com/ssut/payload-dumper-go/releases/download/${PDG_VERSION}/payload-dumper-go_${PDG_VERSION}_linux_amd64.tar.gz"
           tar -xzf /tmp/pdg.tar.gz -C /tmp/
           sudo install -m 755 /tmp/payload-dumper-go /usr/local/bin/payload-dumper-go
+          curl -fsSL -o /tmp/lpunpack \
+            "https://github.com/soe1hom-arch/lpunpack-go/releases/download/${LPUNPACK_VERSION}/lpunpack-linux-amd64"
+          sudo install -m 755 /tmp/lpunpack /usr/local/bin/lpunpack
 
-      - name: Download OTA
+      - name: Download ROM
         id: dl
         env:
           OTA_URL: ${{ inputs.ota_url }}
         run: |
-          URL_PATH="${OTA_URL%%\?*}"
-          URL_PATH="${URL_PATH%/download}"
-          FILENAME="$(basename "$URL_PATH")"
-          [[ "$FILENAME" == *.zip ]] || { echo "::error::URL harus mengarah ke file .zip"; exit 1; }
+          RESOLVED_URL="$OTA_URL"
+          COOKIE=""
+          FILENAME=""
+
+          if [[ "$OTA_URL" =~ ^https?://(www\.)?gofile\.io/d/ ]]; then
+            NODE_BIN="$(command -v node || true)"
+            if [[ -z "$NODE_BIN" ]]; then
+              NODE_BIN="$(find /opt/hostedtoolcache/node -type f -name node 2>/dev/null | head -n1)"
+            fi
+            "$NODE_BIN" .github/scripts/gofile_resolve.mjs "$OTA_URL" /tmp/gofile.json
+            FILENAME="$(python3 -c 'import json; print(json.load(open("/tmp/gofile.json"))["filename"])')"
+            RESOLVED_URL="$(python3 -c 'import json; print(json.load(open("/tmp/gofile.json"))["url"])')"
+            COOKIE="$(python3 -c 'import json; print(json.load(open("/tmp/gofile.json"))["cookie"])')"
+            echo "::add-mask::$COOKIE"
+            echo "::add-mask::${COOKIE#accountToken=}"
+          else
+            URL_PATH="${OTA_URL%%\?*}"
+            URL_PATH="${URL_PATH%/download}"
+            FILENAME="$(basename "$URL_PATH")"
+            FILENAME="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$FILENAME")"
+          fi
+
+          FILENAME="${FILENAME//$'\n'/}"
+          FILENAME="${FILENAME//$'\r'/}"
+          FILENAME="${FILENAME//\//_}"
+
+          case "${FILENAME,,}" in
+            *.zip|*.tgz|*.tar.gz|*.tar|*.tar.md5|*.tar.xz|*.bin) ;;
+            *) echo "::error::Format file tidak didukung: $FILENAME (didukung: .zip, .tgz, .tar.gz, .tar, .tar.md5, .tar.xz, .bin)"; exit 1 ;;
+          esac
 
           DEVICE=""
           if [[ "$FILENAME" == *-ota-* ]]; then
@@ -71,34 +102,50 @@ jobs:
           echo "device=$DEVICE" >> "$GITHUB_OUTPUT"
           echo "Detected device: $DEVICE"
 
-          aria2c -x16 -s16 -k1M --file-allocation=none --console-log-level=warn \
-            -o "$FILENAME" "$OTA_URL" \
-            || { rm -f "$FILENAME"; curl -fL --retry 3 -o "$FILENAME" "$OTA_URL"; }
+          if [[ -n "$COOKIE" ]]; then
+            aria2c -x16 -s16 -k1M --file-allocation=none --console-log-level=warn \
+              --header="Cookie: $COOKIE" -o "$FILENAME" "$RESOLVED_URL" \
+              || { rm -f "$FILENAME"; curl -fL --retry 3 -H "Cookie: $COOKIE" -o "$FILENAME" "$RESOLVED_URL"; }
+          else
+            aria2c -x16 -s16 -k1M --file-allocation=none --console-log-level=warn \
+              -o "$FILENAME" "$RESOLVED_URL" \
+              || { rm -f "$FILENAME"; curl -fL --retry 3 -o "$FILENAME" "$RESOLVED_URL"; }
+          fi
           ls -lh "$FILENAME"
 
       - name: Dump partisi
+        id: dump
         env:
           FILENAME: ${{ steps.dl.outputs.filename }}
           PARTITIONS: ${{ inputs.partitions }}
         run: |
-          args=(-o out)
-          if [[ -n "${PARTITIONS// }" ]]; then
-            args+=(-p "${PARTITIONS// /}")
+          METHOD="$(python3 .github/scripts/extract_rom.py "$FILENAME" out "${PARTITIONS// /}")"
+          echo "method=$METHOD" >> "$GITHUB_OUTPUT"
+          echo "Metode dump: $METHOD"
+          if ! compgen -G "out/*.img" > /dev/null; then
+            echo "::error::Tidak ada file .img yang dihasilkan"
+            exit 1
           fi
-          args+=("$FILENAME")
-          payload-dumper-go "${args[@]}"
           ls -lh out/
+          rm -f "$FILENAME"
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FILENAME: ${{ steps.dl.outputs.filename }}
           DEVICE: ${{ steps.dl.outputs.device }}
+          METHOD: ${{ steps.dump.outputs.method }}
           PARTITIONS: ${{ inputs.partitions }}
           OTA_URL: ${{ inputs.ota_url }}
         run: |
-          TAG="dump-${FILENAME%.*}"
-          TAG="${TAG// /_}"
+          TAG_BASE="$FILENAME"
+          TAG_BASE="${TAG_BASE%.md5}"
+          TAG_BASE="${TAG_BASE%.gz}"
+          TAG_BASE="${TAG_BASE%.tar}"
+          TAG_BASE="${TAG_BASE%.tgz}"
+          TAG_BASE="${TAG_BASE%.zip}"
+          TAG_BASE="${TAG_BASE// /_}"
+          TAG="dump-${TAG_BASE}"
           BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
 
           SKIPPED=""
@@ -118,6 +165,9 @@ jobs:
             echo "- **Device:** ${DEVICE}"
             echo "- **Sumber:** $OTA_URL"
             echo "- **Di-dump:** $(date -u '+%Y-%m-%d %H:%M UTC')"
+            if [[ -n "$METHOD" ]]; then
+              echo "- **Metode:** ${METHOD}"
+            fi
             if [[ -n "${PARTITIONS// }" ]]; then
               echo "- **Partisi:** ${PARTITIONS// /}"
             else
