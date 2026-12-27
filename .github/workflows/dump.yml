@@ -103,9 +103,8 @@ jobs:
           echo "Detected device: $DEVICE"
 
           if [[ -n "$COOKIE" ]]; then
-            aria2c -x16 -s16 -k1M --file-allocation=none --console-log-level=warn \
-              --header="Cookie: $COOKIE" -o "$FILENAME" "$RESOLVED_URL" \
-              || { rm -f "$FILENAME"; curl -fL --retry 3 -H "Cookie: $COOKIE" -o "$FILENAME" "$RESOLVED_URL"; }
+            # Gofile CDN menolak koneksi paralel aria2c (429), jadi pakai curl langsung.
+            curl -fL --retry 5 --retry-delay 3 -H "Cookie: $COOKIE" -o "$FILENAME" "$RESOLVED_URL"
           else
             aria2c -x16 -s16 -k1M --file-allocation=none --console-log-level=warn \
               -o "$FILENAME" "$RESOLVED_URL" \
