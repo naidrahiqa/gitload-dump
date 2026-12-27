@@ -22,6 +22,7 @@ If an archive contains `payload.bin`, the payload path is used (other files in t
 
 - **Direct ROM download** with `aria2c` (16 connections), falling back to `curl --retry 3` if aria2c fails.
 - **Gofile share links** (`https://gofile.io/d/<code>`) are resolved automatically to a direct download URL (guest account + download cookie handled by the workflow).
+- **PixelDrain links** (`https://pixeldrain.com/u/<id>`) are resolved via the PixelDrain API to get the real filename and direct download URL.
 - **Format auto-detection** for payload OTAs, block-based OTAs, image archives, Samsung-style `.tar.md5`/`.img.lz4`, and `super.img` fastboot ROMs.
 - **Automatic device codename detection** from the OTA filename:
   - `*-ota-*` → text before `-ota-`
@@ -37,7 +38,7 @@ If an archive contains `payload.bin`, the payload path is used (other files in t
 
 | Input | Required | Default | Description |
 | ----- | -------- | ------- | ----------- |
-| `ota_url` | yes | — | Direct URL to the ROM file (`.zip`, `.tgz`, `.tar.gz`, `.tar`, `.tar.md5`, `.tar.xz`, `.bin`) **or** a Gofile share link (`https://gofile.io/d/<code>`). Query strings and SourceForge `/download` suffixes are stripped before deriving the filename. |
+| `ota_url` | yes | — | Direct URL to the ROM file (`.zip`, `.tgz`, `.tar.gz`, `.tar`, `.tar.md5`, `.tar.xz`, `.bin`), a Gofile share link (`https://gofile.io/d/<code>`), or a PixelDrain link (`https://pixeldrain.com/u/<id>`). Query strings and SourceForge `/download` suffixes are stripped before deriving the filename. |
 | `partitions` | no | `""` | Comma-separated list of partitions to dump (e.g. `system,vendor,boot`). Empty = all partitions. Spaces are removed. |
 
 ## Outputs
@@ -51,7 +52,7 @@ If an archive contains `payload.bin`, the payload path is used (other files in t
 1. Open the repository's **Actions** tab.
 2. Select the **Dump OTA Payload** workflow in the left sidebar.
 3. Click **Run workflow**.
-4. Fill in `ota_url` with a direct link to the ROM file or a Gofile share link, and optionally `partitions`.
+4. Fill in `ota_url` with a direct link to the ROM file, a Gofile share link, or a PixelDrain link, and optionally `partitions`.
 5. Wait for the run to finish, then grab the images from the **Releases** page.
 
 ## Behavior details & limits
